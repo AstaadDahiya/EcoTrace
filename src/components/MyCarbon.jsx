@@ -1,19 +1,21 @@
-import React from 'react';
 import { 
   BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, 
-  PieChart, Pie, Cell, Legend 
+  PieChart, Pie, Cell 
 } from 'recharts';
-import { Flame, Award, ShieldAlert, Check, HelpCircle, Activity } from 'lucide-react';
+import { Flame, Award, Activity } from 'lucide-react';
+import { CATEGORY_COLORS, GLOBAL_DAILY_AVERAGE_KG, CATEGORIES } from '../utils/constants';
 
-const CATEGORY_COLORS = {
-  Transport: '#3b82f6', // blue
-  Food: '#f59e0b',      // amber
-  Energy: '#8b5cf6',    // purple
-  Shopping: '#ec4899',  // pink
-};
-
+/**
+ * MyCarbon component — dashboard displaying carbon statistics,
+ * streak/badge gamification, and interactive charts.
+ *
+ * @param {Object} props
+ * @param {Array} props.logs - Activity log array.
+ * @param {number} props.streak - Current green streak count.
+ * @param {string[]} props.badges - Array of earned badge names.
+ */
 export default function MyCarbon({ logs, streak, badges }) {
-  // 1. Calculate Daily Emissions for the past 7 days (including today)
+  // Calculate Daily Emissions for the past 7 days (including today)
   const last7Days = [];
   for (let i = 6; i >= 0; i--) {
     const d = new Date();
@@ -29,27 +31,22 @@ export default function MyCarbon({ logs, streak, badges }) {
     return {
       date: dateStr,
       label,
-      CO2: parseFloat(totalCO2.toFixed(2))
+      CO2: parseFloat(totalCO2.toFixed(2)),
     };
   });
 
-  // 2. Calculate Category Breakdown
-  const categories = ['Transport', 'Food', 'Energy', 'Shopping'];
-  const categoryBreakdown = categories.map(cat => {
+  // Calculate Category Breakdown
+  const categoryBreakdown = CATEGORIES.map(cat => {
     const total = logs.filter(log => log.category === cat).reduce((sum, log) => sum + log.co2, 0);
-    return {
-      name: cat,
-      value: parseFloat(total.toFixed(2))
-    };
+    return { name: cat, value: parseFloat(total.toFixed(2)) };
   }).filter(item => item.value > 0);
 
-  // 3. Stat Card Calculations
+  // Stat Card Calculations
   const thisWeekTotal = dailyEmissions.reduce((sum, day) => sum + day.CO2, 0);
   const thisWeekDailyAvg = thisWeekTotal / 7;
   const monthlyAverage = thisWeekDailyAvg * 30;
-  const globalAverage = 4.0; // 4kg/day
 
-  // Style helper based on footprint comparison
+  /** Get visual styling based on daily average comparison */
   const getFootprintColor = (avg) => {
     if (avg < 3.5) return { text: 'text-emerald-700', bg: 'bg-emerald-50', border: 'border-emerald-200', textBadge: 'below avg' };
     if (avg >= 3.5 && avg <= 4.5) return { text: 'text-amber-700', bg: 'bg-amber-50', border: 'border-amber-200', textBadge: 'on par' };
@@ -63,13 +60,16 @@ export default function MyCarbon({ logs, streak, badges }) {
       {/* Gamification & Streak Banner */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
         {/* Green Streak Card */}
-        <div className="bg-white border border-stone-200/80 rounded-2xl p-6 shadow-sm flex items-center space-x-5">
+        <section
+          className="bg-white border border-stone-200/80 rounded-2xl p-6 shadow-sm flex items-center space-x-5"
+          aria-label="Green streak status"
+        >
           <div className={`p-4 rounded-full ${streak > 0 ? 'bg-orange-50 text-orange-500 animate-pulse' : 'bg-stone-50 text-stone-400'}`}>
-            <Flame className="w-8 h-8 fill-current" />
+            <Flame className="w-8 h-8 fill-current" aria-hidden="true" />
           </div>
           <div>
             <div className="text-xs font-semibold text-stone-500 uppercase tracking-wider">Green Streak</div>
-            <div className="text-2xl font-bold text-stone-900 flex items-baseline space-x-1">
+            <div className="text-2xl font-bold text-stone-900 flex items-baseline space-x-1" aria-live="polite">
               <span>{streak}</span>
               <span className="text-sm font-medium text-stone-500">days</span>
             </div>
@@ -77,80 +77,94 @@ export default function MyCarbon({ logs, streak, badges }) {
               Consecutive days under 3.5kg CO₂
             </p>
           </div>
-        </div>
+        </section>
 
         {/* Badges Display Card */}
-        <div className="bg-white border border-stone-200/80 rounded-2xl p-6 shadow-sm md:col-span-2 flex flex-col justify-center">
+        <section
+          className="bg-white border border-stone-200/80 rounded-2xl p-6 shadow-sm md:col-span-2 flex flex-col justify-center"
+          aria-label="Earned achievements"
+        >
           <div className="text-xs font-semibold text-stone-500 uppercase tracking-wider mb-3 flex items-center space-x-1.5">
-            <Award className="w-4 h-4 text-emerald-800" />
+            <Award className="w-4 h-4 text-emerald-800" aria-hidden="true" />
             <span>Earned Achievements</span>
           </div>
-          <div className="flex flex-wrap gap-2.5">
+          <div className="flex flex-wrap gap-2.5" role="list" aria-label="Achievement badges">
             {badges.length === 0 ? (
               <span className="text-xs text-stone-400 italic">No badges earned yet. Start logging low-emission activities to unlock achievements!</span>
             ) : (
               badges.map((badge, idx) => (
                 <span 
-                  key={idx} 
+                  key={idx}
+                  role="listitem"
                   className={`inline-flex items-center px-3.5 py-1.5 rounded-full text-xs font-semibold border ${
                     badge === 'First Log' ? 'bg-blue-50 text-blue-700 border-blue-200' :
                     badge === '3-Day Streak' ? 'bg-orange-50 text-orange-700 border-orange-200' :
                     'bg-emerald-50 text-emerald-700 border-emerald-200'
                   }`}
                 >
-                  <Award className="w-3.5 h-3.5 mr-1.5 shrink-0" />
+                  <Award className="w-3.5 h-3.5 mr-1.5 shrink-0" aria-hidden="true" />
                   {badge}
                 </span>
               ))
             )}
           </div>
-        </div>
+        </section>
       </div>
 
       {/* Stat Cards Row */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-        <div className="bg-white border border-stone-200/80 rounded-2xl p-6 shadow-sm">
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-6" role="region" aria-label="Carbon statistics">
+        <section className="bg-white border border-stone-200/80 rounded-2xl p-6 shadow-sm" aria-label="Weekly total emissions">
           <div className="text-xs font-semibold text-stone-500 uppercase tracking-wider">This Week (Last 7 Days)</div>
-          <div className="text-3xl font-bold text-emerald-950 mt-2">{thisWeekTotal.toFixed(1)} <span className="text-base font-normal text-stone-500">kg CO₂</span></div>
+          <div className="text-3xl font-bold text-emerald-950 mt-2" aria-live="polite">
+            {thisWeekTotal.toFixed(1)} <span className="text-base font-normal text-stone-500">kg CO₂</span>
+          </div>
           <p className="text-xs text-stone-500 mt-2">Sum of carbon impact from logged activities this week.</p>
-        </div>
+        </section>
 
-        <div className="bg-white border border-stone-200/80 rounded-2xl p-6 shadow-sm">
+        <section className="bg-white border border-stone-200/80 rounded-2xl p-6 shadow-sm" aria-label="Projected monthly average">
           <div className="text-xs font-semibold text-stone-500 uppercase tracking-wider">Projected Monthly Avg</div>
-          <div className="text-3xl font-bold text-emerald-950 mt-2">{monthlyAverage.toFixed(1)} <span className="text-base font-normal text-stone-500">kg CO₂</span></div>
+          <div className="text-3xl font-bold text-emerald-950 mt-2" aria-live="polite">
+            {monthlyAverage.toFixed(1)} <span className="text-base font-normal text-stone-500">kg CO₂</span>
+          </div>
           <p className="text-xs text-stone-500 mt-2">Extrapolated 30-day footprint based on current week's logs.</p>
-        </div>
+        </section>
 
-        <div className={`border rounded-2xl p-6 shadow-sm transition ${statusStyles.bg} ${statusStyles.border}`}>
+        <section
+          className={`border rounded-2xl p-6 shadow-sm transition ${statusStyles.bg} ${statusStyles.border}`}
+          aria-label="Comparison to global average"
+        >
           <div className="flex justify-between items-start">
             <span className="text-xs font-semibold text-stone-600 uppercase tracking-wider">vs Global Average</span>
-            <span className={`text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded-full ${
-              thisWeekDailyAvg < 3.5 ? 'bg-emerald-100 text-emerald-800' : 
-              thisWeekDailyAvg <= 4.5 ? 'bg-amber-100 text-amber-800' : 'bg-rose-100 text-rose-800'
-            }`}>
+            <span
+              className={`text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded-full ${
+                thisWeekDailyAvg < 3.5 ? 'bg-emerald-100 text-emerald-800' : 
+                thisWeekDailyAvg <= 4.5 ? 'bg-amber-100 text-amber-800' : 'bg-rose-100 text-rose-800'
+              }`}
+              role="status"
+            >
               {statusStyles.textBadge}
             </span>
           </div>
-          <div className={`text-3xl font-bold mt-2 ${statusStyles.text}`}>
-            {thisWeekDailyAvg.toFixed(1)} <span className="text-base font-normal text-stone-500">/ 4.0 kg/day</span>
+          <div className={`text-3xl font-bold mt-2 ${statusStyles.text}`} aria-live="polite">
+            {thisWeekDailyAvg.toFixed(1)} <span className="text-base font-normal text-stone-500">/ {GLOBAL_DAILY_AVERAGE_KG} kg/day</span>
           </div>
           <p className="text-xs text-stone-600 mt-2">
             {thisWeekDailyAvg < 3.5 ? '🎉 Amazing job! Your average footprint is below the global target.' :
              thisWeekDailyAvg <= 4.5 ? '👍 You are close to the global average. A few minor changes can lower it further!' :
              '⚠️ Your carbon footprint is currently above the global average. Check the AI Advisor for optimization ideas.'}
           </p>
-        </div>
+        </section>
       </div>
 
       {/* Charts Row */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
         {/* Daily Emissions Bar Chart */}
-        <div className="lg:col-span-2 bg-white border border-stone-200/80 rounded-2xl p-6 shadow-sm flex flex-col">
+        <section className="lg:col-span-2 bg-white border border-stone-200/80 rounded-2xl p-6 shadow-sm flex flex-col" aria-label="Daily CO2 emissions chart">
           <h3 className="text-lg font-semibold text-emerald-950 mb-6 flex items-center space-x-2">
-            <Activity className="w-5 h-5 text-emerald-800" />
+            <Activity className="w-5 h-5 text-emerald-800" aria-hidden="true" />
             <span>Daily CO₂ Footprint (Past 7 Days)</span>
           </h3>
-          <div className="w-full h-80">
+          <div className="w-full h-80" role="img" aria-label={`Bar chart showing daily CO2 emissions for the past 7 days. Total: ${thisWeekTotal.toFixed(1)} kg`}>
             {thisWeekTotal === 0 ? (
               <div className="w-full h-full flex flex-col items-center justify-center text-stone-400 bg-stone-50 rounded-xl border border-dashed border-stone-200">
                 <p className="text-sm">No activity logs recorded for this week.</p>
@@ -166,7 +180,7 @@ export default function MyCarbon({ logs, streak, badges }) {
                       backgroundColor: '#fff', 
                       borderRadius: '12px', 
                       border: '1px solid #e5e7eb', 
-                      boxShadow: '0 4px 6px -1px rgba(0,0,0,0.05)'
+                      boxShadow: '0 4px 6px -1px rgba(0,0,0,0.05)',
                     }} 
                     labelStyle={{ fontWeight: 'bold', color: '#111827' }}
                   />
@@ -175,14 +189,14 @@ export default function MyCarbon({ logs, streak, badges }) {
               </ResponsiveContainer>
             )}
           </div>
-        </div>
+        </section>
 
         {/* Category Breakdown Donut Chart */}
-        <div className="bg-white border border-stone-200/80 rounded-2xl p-6 shadow-sm flex flex-col">
+        <section className="bg-white border border-stone-200/80 rounded-2xl p-6 shadow-sm flex flex-col" aria-label="Category breakdown chart">
           <h3 className="text-lg font-semibold text-emerald-950 mb-6 flex items-center space-x-2">
             <span>CO₂ Breakdown by Category</span>
           </h3>
-          <div className="flex-1 flex flex-col justify-center items-center h-80 relative">
+          <div className="flex-1 flex flex-col justify-center items-center h-80 relative" role="img" aria-label={`Donut chart showing CO2 breakdown: ${categoryBreakdown.map(c => `${c.name} ${c.value}kg`).join(', ')}`}>
             {categoryBreakdown.length === 0 ? (
               <div className="w-full h-full flex flex-col items-center justify-center text-stone-400 bg-stone-50 rounded-xl border border-dashed border-stone-200">
                 <p className="text-sm">No category distribution data.</p>
@@ -210,19 +224,20 @@ export default function MyCarbon({ logs, streak, badges }) {
                           backgroundColor: '#fff', 
                           borderRadius: '12px', 
                           border: '1px solid #e5e7eb',
-                          boxShadow: '0 4px 6px -1px rgba(0,0,0,0.05)'
+                          boxShadow: '0 4px 6px -1px rgba(0,0,0,0.05)',
                         }}
                       />
                     </PieChart>
                   </ResponsiveContainer>
                 </div>
-                {/* Custom Legend to make it look premium */}
-                <div className="flex flex-wrap justify-center gap-x-4 gap-y-1 mt-4">
+                {/* Custom Legend */}
+                <div className="flex flex-wrap justify-center gap-x-4 gap-y-1 mt-4" role="list" aria-label="Chart legend">
                   {categoryBreakdown.map((entry, index) => (
-                    <div key={index} className="flex items-center space-x-1.5 text-xs text-stone-600">
+                    <div key={index} className="flex items-center space-x-1.5 text-xs text-stone-600" role="listitem">
                       <span 
                         className="w-2.5 h-2.5 rounded-full inline-block" 
                         style={{ backgroundColor: CATEGORY_COLORS[entry.name] }}
+                        aria-hidden="true"
                       ></span>
                       <span className="font-medium">{entry.name}:</span>
                       <span className="font-semibold text-stone-900">{entry.value.toFixed(1)}kg</span>
@@ -232,7 +247,7 @@ export default function MyCarbon({ logs, streak, badges }) {
               </>
             )}
           </div>
-        </div>
+        </section>
       </div>
     </div>
   );

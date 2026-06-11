@@ -2,6 +2,8 @@
 
 EcoTrace is a single-page React application designed to help individuals monitor, analyze, and optimize their daily carbon footprint. It features an interactive activity logger, dynamic charts, gamified streaks, and an AI-powered ecological advisor.
 
+🔗 **Live Demo**: [https://ecotrace-576b1.web.app](https://ecotrace-576b1.web.app)
+
 ## Chosen Vertical
 **Personal Carbon Tracker** (Web Hackathon Submission)
 
@@ -15,13 +17,45 @@ EcoTrace is a single-page React application designed to help individuals monitor
 
 ---
 
+## Architecture
+
+```
+src/
+├── App.jsx                    # Root component with tab navigation & state
+├── main.jsx                   # Entry point with ErrorBoundary wrapper
+├── index.css                  # Global styles with Tailwind CSS v4
+├── components/
+│   ├── LogActivity.jsx        # Activity logger with NLP parser & autocomplete
+│   ├── MyCarbon.jsx           # Dashboard with charts, streaks & badges
+│   ├── AIAdvisor.jsx          # AI chatbot & weekly report generator
+│   └── ErrorBoundary.jsx      # Graceful error recovery component
+├── utils/
+│   ├── constants.js           # Centralized emission factors & config
+│   ├── carbonCalculator.js    # NLP parsing & CO₂ estimation engine
+│   ├── streakCalculator.js    # Streak & badge calculation logic
+│   └── inputSanitizer.js      # XSS prevention & input validation
+└── __tests__/
+    ├── setup.js               # Test environment setup
+    ├── carbonCalculator.test.js
+    ├── streakCalculator.test.js
+    ├── inputSanitizer.test.js
+    ├── App.test.jsx
+    ├── LogActivity.test.jsx
+    ├── MyCarbon.test.jsx
+    └── AIAdvisor.test.jsx
+```
+
+---
+
 ## Tech Stack
 - **Core Framework**: React (Vite)
 - **Styling**: Tailwind CSS v4
 - **Charts**: Recharts
 - **Icons**: Lucide React
 - **AI Integration**: Google Gemini 2.0 Flash API (Direct Fetch, No SDK)
-- **State Management**: React State + local storage persistence
+- **Testing**: Vitest + React Testing Library
+- **State Management**: React State + localStorage persistence
+- **Deployment**: Firebase Hosting
 
 ---
 
@@ -38,7 +72,49 @@ The CO₂ emission calculations use simplified average emission factors based on
 ## AI Logic
 - **Context Injection**: Each time a message is sent or a report is generated, the complete user activity log array is stringified and injected into the Gemini `system_instruction` parameter. This guarantees that the assistant is always aware of the user's latest data without storing a persistent database.
 - **Multi-Turn Conversation**: Supports active memory by passing the last 10 messages of the conversation back and forth in the `contents` body array of the API request.
-- **Structured JSON Reporting**: The report generator asks Gemini to return a raw JSON payload, which is parsed after stripping markdown formatting (`.replace(/```json|```/g, '').trim()`) to display structured insight cards.
+- **Structured JSON Reporting**: The report generator asks Gemini to return a raw JSON payload, which is parsed after stripping markdown formatting to display structured insight cards.
+- **Rate Limiting**: Client-side rate limiter enforces a maximum of 10 API requests per minute to prevent abuse.
+
+---
+
+## Security
+
+- **Input Sanitization**: All user inputs are sanitized before storage and display — HTML tags are stripped, dangerous URL protocols (javascript:, data:) are removed, and max-length is enforced.
+- **API Response Sanitization**: Gemini API responses are sanitized before rendering to prevent reflected XSS.
+- **Content Security Policy**: A strict CSP meta tag restricts script/style/connect sources.
+- **Referrer Policy**: `strict-origin-when-cross-origin` prevents API key leakage via Referer headers.
+- **Safe localStorage**: All localStorage reads use try/catch with validation to prevent crashes from tampered data.
+- **Log Validation**: Log objects loaded from storage are validated for expected shape (types, non-negative CO₂).
+- **API Key Protection**: The `.env` file containing the Gemini API key is gitignored and never committed.
+
+---
+
+## Accessibility
+
+- **Semantic HTML**: Proper heading hierarchy, `<nav>`, `<main>`, `<footer>`, `<section>` landmarks.
+- **ARIA Attributes**: `role="tablist/tab/tabpanel"`, `aria-selected`, `aria-expanded`, `aria-controls`, `aria-live`, `role="combobox"`, `role="log"`, `role="alert"`, `role="status"`, `role="img"` on charts.
+- **Skip Navigation**: "Skip to main content" link for keyboard/screen reader users.
+- **Keyboard Navigation**: Full tab/Enter/Space support on navigation and autocomplete.
+- **Screen Reader Support**: Descriptive `aria-label` on all interactive elements, `sr-only` labels on visual-only elements, `aria-hidden="true"` on decorative icons.
+- **Error Boundary**: Accessible error fallback UI with `role="alert"`.
+
+---
+
+## Testing
+
+The app includes a comprehensive test suite using **Vitest** and **React Testing Library**:
+
+```bash
+# Run all tests
+npm run test
+
+# Watch mode
+npm run test:watch
+```
+
+### Test Coverage:
+- **Unit Tests**: `carbonCalculator`, `streakCalculator`, `inputSanitizer` — covering NLP parsing, distance/weight/hours extraction, streak counting, badge logic, XSS prevention, input validation.
+- **Component Tests**: `App`, `LogActivity`, `MyCarbon`, `AIAdvisor` — covering rendering, user interactions, accessibility roles, empty states, form behavior.
 
 ---
 
@@ -66,7 +142,12 @@ The CO₂ emission calculations use simplified average emission factors based on
    npm install
    ```
 
-4. **Start the Development Server**:
+4. **Run Tests**:
+   ```bash
+   npm run test
+   ```
+
+5. **Start the Development Server**:
    ```bash
    npm run dev
    ```
