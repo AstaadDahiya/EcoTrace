@@ -1,35 +1,100 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { Calendar, Tag, Activity, FileText, Trash2, CheckCircle, Lightbulb } from 'lucide-react';
 import { analyzeActivity } from '../utils/carbonCalculator';
 import { sanitizeActivityInput } from '../utils/inputSanitizer';
-import { FALLBACK_CO2 } from '../utils/constants';
+import { FALLBACK_CO2, CATEGORIES } from '../utils/constants';
+
+/**
+ * @typedef {Object} LogEntry
+ * @property {string} id - Unique log identifier.
+ * @property {string} date - ISO date string (YYYY-MM-DD).
+ * @property {string} category - Activity category.
+ * @property {string} activity - Activity description.
+ * @property {number} co2 - Estimated CO₂ in kg.
+ */
+
+/**
+ * @typedef {Object} Suggestion
+ * @property {string} text - The suggested activity text.
+ * @property {string} category - The category for this suggestion.
+ */
 
 /** Predefined activity suggestions for autocomplete */
-const SUGGESTIONS = [
+const SUGGESTIONS = Object.freeze([
   { text: 'drove 10km', category: 'Transport' },
   { text: 'drove 25km to work', category: 'Transport' },
   { text: 'flew 1200km', category: 'Transport' },
+  { text: 'took bus 15km', category: 'Transport' },
+  { text: 'metro 8km to office', category: 'Transport' },
   { text: 'ate beef burger (0.2kg)', category: 'Food' },
   { text: 'ate 0.5kg beef', category: 'Food' },
   { text: 'used AC for 4 hours', category: 'Energy' },
   { text: 'used AC for 8 hours', category: 'Energy' },
   { text: 'bought 2 shirts', category: 'Shopping' },
   { text: 'ordered online delivery', category: 'Shopping' },
-];
+]);
+
+/** Duration (ms) to show the success feedback message. */
+const SUCCESS_FEEDBACK_DURATION_MS = 4000;
+
+/**
+ * Get Tailwind CSS classes for a category badge.
+ * @param {string} cat - The category name.
+ * @returns {string} Tailwind CSS class string.
+ */
+function getCategoryStyles(cat) {
+  switch (cat) {
+    case 'Transport': return 'bg-blue-50 text-blue-800 border-blue-200';
+    case 'Food': return 'bg-amber-50 text-amber-800 border-amber-200';
+    case 'Energy': return 'bg-purple-50 text-purple-800 border-purple-200';
+    case 'Shopping': return 'bg-pink-50 text-pink-800 border-pink-200';
+    default: return 'bg-stone-50 text-stone-800 border-stone-200';
+  }
+}
+
+/**
+ * Get emoji icon for a category.
+ * @param {string} cat - The category name.
+ * @returns {string} Emoji character.
+ */
+function getCategoryEmoji(cat) {
+  const emojiMap = { Transport: '🚗', Food: '🍔', Energy: '⚡', Shopping: '🛍️' };
+  return emojiMap[cat] || '📦';
+}
+
+/**
+ * Format a date string for display using Indian locale.
+ * @param {string} dateStr - ISO date string.
+ * @returns {string} Formatted date string.
+ */
+function formatDate(dateStr) {
+  return new Date(dateStr).toLocaleDateString('en-IN', {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  });
+}
 
 /**
  * LogActivity component — handles activity logging with NLP parsing,
  * autocomplete suggestions, and a scrollable activity log table.
  *
+ * Features:
+ * - Natural Language Processing for auto-detecting category and CO₂ estimate
+ * - Autocomplete dropdown with keyboard navigation (ArrowUp/Down/Enter/Escape)
+ * - Real-time parsing preview showing detected category and estimated impact
+ * - Accessible form with combobox pattern (ARIA 1.1 compliant)
+ *
  * @param {Object} props
- * @param {Array} props.logs - Array of activity log objects.
+ * @param {LogEntry[]} props.logs - Array of activity log objects.
  * @param {Function} props.onAddLog - Callback to add a new log entry.
  * @param {Function} props.onDeleteLog - Callback to delete a log entry by ID.
+ * @returns {React.JSX.Element} Rendered LogActivity component.
  */
 export default function LogActivity({ logs, onAddLog, onDeleteLog }) {
   const [category, setCategory] = useState('Transport');
   const [activityText, setActivityText] = useState('');
-  const [date, setDate] = useState(new Date().toISOString().split('T')[0]);
+  const [date, setDate] = useState(() => new Date().toISOString().split('T')[0]);
   
   // Autocomplete state
   const [showSuggestions, setShowSuggestions] = useState(false);
@@ -44,8 +109,12 @@ export default function LogActivity({ logs, onAddLog, onDeleteLog }) {
   // Custom alert state
   const [successMsg, setSuccessMsg] = useState('');
 
+  /** ID for the suggestions listbox element (ARIA linkage). */
+  const suggestionsListId = 'activity-suggestions-list';
+
   // Close autocomplete on click outside
   useEffect(() => {
+    /** @param {MouseEvent} event */
     function handleClickOutside(event) {
       if (autocompleteRef.current && !autocompleteRef.current.contains(event.target)) {
         setShowSuggestions(false);
@@ -55,17 +124,19 @@ export default function LogActivity({ logs, onAddLog, onDeleteLog }) {
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
-  // Natural Language Parsing via extracted utility
-  useEffect(() => {
-    if (!activityText.trim()) {
-      // eslint-disable-next-line react-hooks/set-state-in-effect
+  /**
+   * Run NLP analysis on activity text and update parsed state.
+   * Called synchronously during input change — not in a useEffect.
+   * @param {string} text - The activity text to analyze.
+   */
+  const runNLPAnalysis = useCallback((text) => {
+    if (!text.trim()) {
       setParsedCO2(0);
-      // eslint-disable-next-line react-hooks/set-state-in-effect
       setIsParsed(false);
       return;
     }
 
-    const result = analyzeActivity(activityText);
+    const result = analyzeActivity(text);
 
     if (result.parsed) {
       setParsedCO2(result.co2);
@@ -76,34 +147,50 @@ export default function LogActivity({ logs, onAddLog, onDeleteLog }) {
     } else {
       setIsParsed(false);
     }
-  }, [activityText]);
+  }, []);
 
-  /** Handle autocomplete input change */
-  const handleActivityChange = (e) => {
+  /**
+   * Filter suggestions based on input text.
+   * @param {string} inputValue - Current input text.
+   * @returns {Suggestion[]} Matching suggestions.
+   */
+  const filterSuggestions = useCallback((inputValue) => {
+    if (!inputValue.trim()) return [];
+    const lowerVal = inputValue.toLowerCase();
+    return SUGGESTIONS.filter(item =>
+      item.text.toLowerCase().includes(lowerVal)
+    );
+  }, []);
+
+  /** Handle autocomplete input change — also triggers NLP parsing. */
+  const handleActivityChange = useCallback((e) => {
     const val = e.target.value;
     setActivityText(val);
     setActiveSuggestionIndex(-1);
-    if (val.trim()) {
-      const filtered = SUGGESTIONS.filter(item =>
-        item.text.toLowerCase().includes(val.toLowerCase())
-      );
-      setFilteredSuggestions(filtered);
-      setShowSuggestions(filtered.length > 0);
-    } else {
-      setShowSuggestions(false);
-    }
-  };
 
-  /** Select an autocomplete suggestion */
-  const selectSuggestion = (suggestion) => {
+    // Run NLP analysis inline (not in useEffect to avoid cascading renders)
+    runNLPAnalysis(val);
+
+    const filtered = filterSuggestions(val);
+    setFilteredSuggestions(filtered);
+    setShowSuggestions(filtered.length > 0);
+  }, [filterSuggestions, runNLPAnalysis]);
+
+  /**
+   * Select an autocomplete suggestion.
+   * @param {Suggestion} suggestion - The selected suggestion.
+   */
+  const selectSuggestion = useCallback((suggestion) => {
     setActivityText(suggestion.text);
     setCategory(suggestion.category);
     setShowSuggestions(false);
     setActiveSuggestionIndex(-1);
-  };
+    // Run NLP analysis on the selected suggestion text
+    runNLPAnalysis(suggestion.text);
+  }, [runNLPAnalysis]);
 
-  /** Handle keyboard navigation in autocomplete dropdown */
-  const handleInputKeyDown = (e) => {
+  /** Handle keyboard navigation in autocomplete dropdown. */
+  const handleInputKeyDown = useCallback((e) => {
     if (!showSuggestions || filteredSuggestions.length === 0) return;
 
     if (e.key === 'ArrowDown') {
@@ -122,10 +209,19 @@ export default function LogActivity({ logs, onAddLog, onDeleteLog }) {
     } else if (e.key === 'Escape') {
       setShowSuggestions(false);
     }
-  };
+  }, [showSuggestions, filteredSuggestions, activeSuggestionIndex, selectSuggestion]);
 
-  /** Submit the activity log form */
-  const handleSubmit = (e) => {
+  /** Handle focus on the activity input field. */
+  const handleInputFocus = useCallback(() => {
+    if (activityText.trim()) {
+      const filtered = filterSuggestions(activityText);
+      setFilteredSuggestions(filtered);
+      setShowSuggestions(filtered.length > 0);
+    }
+  }, [activityText, filterSuggestions]);
+
+  /** Submit the activity log form. */
+  const handleSubmit = useCallback((e) => {
     e.preventDefault();
     const sanitized = sanitizeActivityInput(activityText);
     if (!sanitized) return;
@@ -137,8 +233,9 @@ export default function LogActivity({ logs, onAddLog, onDeleteLog }) {
       finalCO2 = FALLBACK_CO2[category] || 2.0;
     }
 
+    /** @type {LogEntry} */
     const newLog = {
-      id: Date.now().toString(),
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`,
       date,
       category,
       activity: sanitized,
@@ -154,27 +251,11 @@ export default function LogActivity({ logs, onAddLog, onDeleteLog }) {
 
     // Show Success Feedback
     setSuccessMsg(`Logged: "${sanitized}" (~${finalCO2.toFixed(2)} kg CO₂)`);
-    setTimeout(() => setSuccessMsg(''), 4000);
-  };
+    setTimeout(() => setSuccessMsg(''), SUCCESS_FEEDBACK_DURATION_MS);
+  }, [activityText, parsedCO2, isParsed, category, date, onAddLog]);
 
-  /** Get Tailwind styles for category badge */
-  const getCategoryStyles = (cat) => {
-    switch (cat) {
-      case 'Transport': return 'bg-blue-50 text-blue-800 border-blue-200';
-      case 'Food': return 'bg-amber-50 text-amber-800 border-amber-200';
-      case 'Energy': return 'bg-purple-50 text-purple-800 border-purple-200';
-      case 'Shopping': return 'bg-pink-50 text-pink-800 border-pink-200';
-      default: return 'bg-stone-50 text-stone-800 border-stone-200';
-    }
-  };
-
-  /** Get emoji for a category */
-  const getCategoryEmoji = (cat) => {
-    const emojiMap = { Transport: '🚗', Food: '🍔', Energy: '⚡', Shopping: '🛍️' };
-    return emojiMap[cat] || '📦';
-  };
-
-  const suggestionsListId = 'activity-suggestions-list';
+  /** Memoized max date for the date input (today). */
+  const maxDate = useMemo(() => new Date().toISOString().split('T')[0], []);
 
   return (
     <div className="space-y-8 animate-fade-in">
@@ -212,10 +293,9 @@ export default function LogActivity({ logs, onAddLog, onDeleteLog }) {
                   aria-label="Select activity category"
                   className="w-full pl-10 pr-4 py-3 bg-stone-50 border border-stone-200 rounded-xl text-stone-900 focus:outline-none focus:ring-2 focus:ring-emerald-800 focus:border-transparent transition appearance-none font-medium"
                 >
-                  <option value="Transport">🚗 Transport</option>
-                  <option value="Food">🍔 Food</option>
-                  <option value="Energy">⚡ Energy</option>
-                  <option value="Shopping">🛍️ Shopping</option>
+                  {CATEGORIES.map(cat => (
+                    <option key={cat} value={cat}>{getCategoryEmoji(cat)} {cat}</option>
+                  ))}
                 </select>
                 <Tag className="absolute left-3.5 top-3.5 w-4 h-4 text-stone-400 pointer-events-none" aria-hidden="true" />
               </div>
@@ -232,15 +312,7 @@ export default function LogActivity({ logs, onAddLog, onDeleteLog }) {
                   value={activityText}
                   onChange={handleActivityChange}
                   onKeyDown={handleInputKeyDown}
-                  onFocus={() => {
-                    if (activityText.trim()) {
-                      const filtered = SUGGESTIONS.filter(item =>
-                        item.text.toLowerCase().includes(activityText.toLowerCase())
-                      );
-                      setFilteredSuggestions(filtered);
-                      setShowSuggestions(filtered.length > 0);
-                    }
-                  }}
+                  onFocus={handleInputFocus}
                   maxLength={500}
                   role="combobox"
                   aria-expanded={showSuggestions}
@@ -289,6 +361,7 @@ export default function LogActivity({ logs, onAddLog, onDeleteLog }) {
                   id="date-input"
                   type="date"
                   value={date}
+                  max={maxDate}
                   onChange={(e) => setDate(e.target.value)}
                   aria-label="Select activity date"
                   className="w-full pl-10 pr-4 py-3 bg-stone-50 border border-stone-200 rounded-xl text-stone-900 focus:outline-none focus:ring-2 focus:ring-emerald-800 focus:border-transparent transition font-medium"
@@ -367,11 +440,7 @@ export default function LogActivity({ logs, onAddLog, onDeleteLog }) {
                   {logs.map((log) => (
                     <tr key={log.id} className="hover:bg-stone-50/50 transition">
                       <td className="py-3.5 pl-2 font-medium text-stone-600 whitespace-nowrap">
-                        {new Date(log.date).toLocaleDateString('en-IN', {
-                          month: 'short',
-                          day: 'numeric',
-                          year: 'numeric',
-                        })}
+                        {formatDate(log.date)}
                       </td>
                       <td className="py-3.5">
                         <span className={`inline-flex items-center px-2 py-0.5 text-xs font-semibold rounded-full border ${getCategoryStyles(log.category)}`}>
@@ -388,7 +457,7 @@ export default function LogActivity({ logs, onAddLog, onDeleteLog }) {
                       <td className="py-3.5 text-center">
                         <button
                           onClick={() => onDeleteLog(log.id)}
-                          className="p-1.5 text-stone-400 hover:text-red-700 hover:bg-red-50 rounded-lg transition"
+                          className="p-1.5 text-stone-400 hover:text-red-700 hover:bg-red-50 rounded-lg transition cursor-pointer"
                           aria-label={`Delete activity: ${log.activity}`}
                           title={`Delete: ${log.activity}`}
                         >

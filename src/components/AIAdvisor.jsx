@@ -4,13 +4,34 @@ import { sanitizeChatMessage, sanitizeApiResponse, safeLocalStorageParse } from 
 import { GEMINI_CONFIG, STORAGE_KEYS, INPUT_LIMITS } from '../utils/constants';
 
 /**
+ * @typedef {Object} ChatMessage
+ * @property {'user'|'model'} role - The sender role.
+ * @property {{ text: string }[]} parts - Message content parts.
+ */
+
+/**
+ * @typedef {Object} WeeklyReport
+ * @property {string} summary - One-sentence summary.
+ * @property {string} top_emitter - Highest-emission category.
+ * @property {string} best_day - Date with lowest emissions.
+ * @property {string[]} three_actions - Recommended actions.
+ * @property {number} weekly_total_kg - Total weekly CO₂ in kg.
+ * @property {string} vs_average - Comparison to global average.
+ */
+
+/**
  * Simple rate limiter to prevent API abuse.
  * Tracks request timestamps and enforces a max per time window.
+ * Uses a sliding window algorithm for smooth rate limiting.
  */
 const rateLimiter = {
+  /** @type {number[]} Array of request timestamps */
   timestamps: [],
 
-  /** Check if a new request is allowed */
+  /**
+   * Check if a new request is allowed under the rate limit.
+   * @returns {boolean} True if the request is within limits.
+   */
   canMakeRequest() {
     const now = Date.now();
     // Remove timestamps outside the current window
@@ -20,20 +41,103 @@ const rateLimiter = {
     return this.timestamps.length < GEMINI_CONFIG.RATE_LIMIT_MAX_REQUESTS;
   },
 
-  /** Record a new request */
+  /** Record a new request timestamp. */
   recordRequest() {
     this.timestamps.push(Date.now());
   },
 };
 
 /**
+ * Extract text from a Gemini API response with defensive validation.
+ * @param {Object} data - Raw API response JSON.
+ * @returns {string|null} Extracted text or null if response is invalid.
+ */
+function extractResponseText(data) {
+  if (
+    data &&
+    data.candidates &&
+    Array.isArray(data.candidates) &&
+    data.candidates.length > 0 &&
+    data.candidates[0]?.content?.parts &&
+    Array.isArray(data.candidates[0].content.parts) &&
+    data.candidates[0].content.parts.length > 0 &&
+    typeof data.candidates[0].content.parts[0].text === 'string'
+  ) {
+    return data.candidates[0].content.parts[0].text;
+  }
+  return null;
+}
+
+/**
+ * Build the system instruction prompt with user's activity data.
+ * @param {Array} logs - User's activity logs.
+ * @returns {string} System instruction prompt.
+ */
+function buildSystemPrompt(logs) {
+  const logsJsonStr = JSON.stringify(logs);
+  return `You are EcoTrace AI Advisor, an expert environmental consultant specializing in personal carbon footprint reduction. The user's complete carbon activity log is: ${logsJsonStr}. 
+
+Your guidelines:
+- Provide short, personalized, actionable advice based on their actual logged data.
+- Be encouraging and supportive — celebrate low-emission days.
+- Give practical tips specifically for someone living in India (e.g., Indian Railways, metro systems, local alternatives).
+- Reference specific activities from their logs when making suggestions.
+- Use bullet points for clarity.
+- Keep responses concise (under 200 words unless detailed analysis is requested).`;
+}
+
+/**
+ * Build the weekly report prompt with filtered log data.
+ * @param {string} logsJsonStr - JSON string of filtered weekly logs.
+ * @returns {string} Report generation prompt.
+ */
+function buildReportPrompt(logsJsonStr) {
+  return `Analyze this carbon footprint data for the past 7 days: ${logsJsonStr}. Return ONLY a valid JSON object with no markdown, no backticks, no explanation. Use this exact format:
+{
+  "summary": "one sentence summarizing the week's carbon performance",
+  "top_emitter": "category name with highest total emissions",
+  "best_day": "date string of lowest emission day (YYYY-MM-DD)",
+  "three_actions": ["specific actionable tip 1 for India context", "specific actionable tip 2", "specific actionable tip 3"],
+  "weekly_total_kg": number,
+  "vs_average": "above/below/on par"
+}`;
+}
+
+/**
+ * Validate the structure of a parsed weekly report.
+ * @param {Object} report - Parsed report object.
+ * @returns {boolean} True if report has the expected structure.
+ */
+function isValidReport(report) {
+  return (
+    typeof report === 'object' &&
+    report !== null &&
+    typeof report.summary === 'string' &&
+    typeof report.top_emitter === 'string' &&
+    typeof report.best_day === 'string' &&
+    Array.isArray(report.three_actions) &&
+    typeof report.weekly_total_kg === 'number' &&
+    typeof report.vs_average === 'string'
+  );
+}
+
+/**
  * AIAdvisor component — AI chatbot and weekly report generator
  * powered by Google Gemini 2.0 Flash API.
  *
+ * Features:
+ * - Multi-turn conversation with context injection
+ * - Weekly carbon report generation with structured JSON output
+ * - Quick action prompts for common queries
+ * - Client-side rate limiting for API abuse prevention
+ * - Full input/output sanitization for XSS prevention
+ *
  * @param {Object} props
  * @param {Array} props.logs - Activity log array for context injection.
+ * @returns {React.JSX.Element} Rendered AIAdvisor component.
  */
 export default function AIAdvisor({ logs }) {
+  /** @type {[ChatMessage[], Function]} */
   const [chatHistory, setChatHistory] = useState(() => {
     return safeLocalStorageParse(STORAGE_KEYS.CHAT, []);
   });
@@ -42,6 +146,7 @@ export default function AIAdvisor({ logs }) {
   const [errorMsg, setErrorMsg] = useState('');
 
   // Weekly report state
+  /** @type {[WeeklyReport|null, Function]} */
   const [weeklyReport, setWeeklyReport] = useState(() => {
     return safeLocalStorageParse(STORAGE_KEYS.WEEKLY_REPORT, null);
   });
@@ -49,28 +154,36 @@ export default function AIAdvisor({ logs }) {
 
   const messagesEndRef = useRef(null);
 
-  const scrollToBottom = () => {
+  /** Scroll to the latest message in the chat container. */
+  const scrollToBottom = useCallback(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  };
+  }, []);
 
-  // Save chat to localStorage
+  // Save chat to localStorage and scroll on update
   useEffect(() => {
     localStorage.setItem(STORAGE_KEYS.CHAT, JSON.stringify(chatHistory));
     scrollToBottom();
-  }, [chatHistory]);
+  }, [chatHistory, scrollToBottom]);
 
-  /** Clear chat history */
+  /** Clear chat history from state and localStorage. */
   const clearChat = useCallback(() => {
     setChatHistory([]);
     localStorage.removeItem(STORAGE_KEYS.CHAT);
   }, []);
 
-  /** Get API key from environment */
+  /**
+   * Get API key from environment variables.
+   * @returns {string} The Gemini API key or empty string.
+   */
   const getApiKey = useCallback(() => {
     return import.meta.env.VITE_GEMINI_API_KEY || '';
   }, []);
 
-  /** Build the Gemini API endpoint URL */
+  /**
+   * Build the Gemini API endpoint URL.
+   * @param {string} apiKey - The API key.
+   * @returns {string} Full endpoint URL.
+   */
   const getEndpoint = useCallback((apiKey) => {
     return `${GEMINI_CONFIG.BASE_URL}/${GEMINI_CONFIG.MODEL}:generateContent?key=${apiKey}`;
   }, []);
@@ -78,6 +191,7 @@ export default function AIAdvisor({ logs }) {
   /**
    * Send a chat message to the Gemini API.
    * Includes rate limiting, input sanitization, and response validation.
+   * @param {string} messageText - Raw message text from user.
    */
   const sendMessage = useCallback(async (messageText) => {
     const sanitized = sanitizeChatMessage(messageText);
@@ -107,14 +221,13 @@ export default function AIAdvisor({ logs }) {
     try {
       rateLimiter.recordRequest();
 
-      // Limit history to last N messages
+      // Limit history to last N messages for API context window
       const slicedHistory = updatedHistory.slice(-GEMINI_CONFIG.MAX_CHAT_HISTORY);
-
-      // System instruction injection with user's activity data
-      const logsJsonStr = JSON.stringify(logs);
-      const systemPrompt = `You are an eco-advisor. The user's carbon log is: ${logsJsonStr}. Give short, personalized, actionable advice. Be encouraging. Give practical tips for someone in India.`;
-
+      const systemPrompt = buildSystemPrompt(logs);
       const endpoint = getEndpoint(apiKey);
+
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), GEMINI_CONFIG.REQUEST_TIMEOUT_MS);
 
       const response = await fetch(endpoint, {
         method: 'POST',
@@ -123,26 +236,19 @@ export default function AIAdvisor({ logs }) {
           system_instruction: { parts: [{ text: systemPrompt }] },
           contents: slicedHistory,
         }),
+        signal: controller.signal,
       });
+
+      clearTimeout(timeoutId);
 
       if (!response.ok) {
         throw new Error(`API Error: ${response.status} ${response.statusText}`);
       }
 
       const data = await response.json();
+      const rawReply = extractResponseText(data);
 
-      // Defensive response validation
-      if (
-        data &&
-        data.candidates &&
-        Array.isArray(data.candidates) &&
-        data.candidates[0] &&
-        data.candidates[0].content &&
-        data.candidates[0].content.parts &&
-        Array.isArray(data.candidates[0].content.parts) &&
-        data.candidates[0].content.parts[0]
-      ) {
-        const rawReply = data.candidates[0].content.parts[0].text;
+      if (rawReply !== null) {
         const safeReply = sanitizeApiResponse(rawReply);
         const newModelMsg = { role: 'model', parts: [{ text: safeReply }] };
         setChatHistory(prev => [...prev, newModelMsg]);
@@ -151,7 +257,10 @@ export default function AIAdvisor({ logs }) {
       }
     } catch (err) {
       console.error('[EcoTrace] Chat error:', err);
-      setErrorMsg(`Failed to get response from advisor: ${err.message}`);
+      const message = err.name === 'AbortError'
+        ? 'Request timed out. Please try again.'
+        : `Failed to get response from advisor: ${err.message}`;
+      setErrorMsg(message);
     } finally {
       setIsSending(false);
     }
@@ -159,6 +268,7 @@ export default function AIAdvisor({ logs }) {
 
   /**
    * Generate a structured weekly carbon report via Gemini API.
+   * Filters logs to the past 7 days and requests a JSON-structured analysis.
    */
   const generateWeeklyReport = useCallback(async () => {
     const apiKey = getApiKey();
@@ -187,18 +297,11 @@ export default function AIAdvisor({ logs }) {
       }
       const weekLogs = logs.filter(log => last7Days.includes(log.date));
       const logsJsonStr = JSON.stringify(weekLogs);
-
-      const prompt = `Analyze this carbon footprint data: ${logsJsonStr}. Return ONLY a valid JSON object with no markdown, no backticks, no explanation. Format:
-{
-  "summary": "one sentence",
-  "top_emitter": "category name",
-  "best_day": "date string",
-  "three_actions": ["tip1", "tip2", "tip3"],
-  "weekly_total_kg": number,
-  "vs_average": "above/below/on par"
-}`;
-
+      const prompt = buildReportPrompt(logsJsonStr);
       const endpoint = getEndpoint(apiKey);
+
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), GEMINI_CONFIG.REQUEST_TIMEOUT_MS);
 
       const response = await fetch(endpoint, {
         method: 'POST',
@@ -206,49 +309,46 @@ export default function AIAdvisor({ logs }) {
         body: JSON.stringify({
           contents: [{ role: 'user', parts: [{ text: prompt }] }],
         }),
+        signal: controller.signal,
       });
+
+      clearTimeout(timeoutId);
 
       if (!response.ok) {
         throw new Error(`API Error: ${response.status} ${response.statusText}`);
       }
 
       const data = await response.json();
+      const rawText = extractResponseText(data);
 
-      if (
-        data &&
-        data.candidates &&
-        Array.isArray(data.candidates) &&
-        data.candidates[0] &&
-        data.candidates[0].content &&
-        data.candidates[0].content.parts &&
-        Array.isArray(data.candidates[0].content.parts) &&
-        data.candidates[0].content.parts[0]
-      ) {
-        const rawText = data.candidates[0].content.parts[0].text;
-        const cleanedText = rawText.replace(/```json|```/g, '').trim();
-
-        const reportObj = JSON.parse(cleanedText);
-
-        // Validate report structure
-        if (typeof reportObj !== 'object' || reportObj === null) {
-          throw new Error('Report response is not a valid object.');
-        }
-
-        setWeeklyReport(reportObj);
-        localStorage.setItem(STORAGE_KEYS.WEEKLY_REPORT, JSON.stringify(reportObj));
-      } else {
+      if (rawText === null) {
         throw new Error('Invalid response received from Gemini.');
       }
+
+      const cleanedText = rawText.replace(/```json|```/g, '').trim();
+      const reportObj = JSON.parse(cleanedText);
+
+      // Validate report structure
+      if (!isValidReport(reportObj)) {
+        throw new Error('Report response does not match expected format.');
+      }
+
+      setWeeklyReport(reportObj);
+      localStorage.setItem(STORAGE_KEYS.WEEKLY_REPORT, JSON.stringify(reportObj));
     } catch (err) {
       console.error('[EcoTrace] Report error:', err);
-      setErrorMsg(`Failed to generate report: ${err.message}`);
+      const message = err.name === 'AbortError'
+        ? 'Report generation timed out. Please try again.'
+        : `Failed to generate report: ${err.message}`;
+      setErrorMsg(message);
     } finally {
       setIsGeneratingReport(false);
     }
   }, [logs, getApiKey, getEndpoint]);
 
-  /** Handle quick action button clicks */
+  /** Handle quick action button clicks with predefined prompts. */
   const handleQuickAction = useCallback((actionType) => {
+    /** @type {Record<string, string>} */
     const prompts = {
       analyze: 'Please analyze my activity log from the past week and highlight any key concerns.',
       wins: 'What are the 3 easiest changes I can make to significantly reduce my footprint, focusing on my high emitters?',
@@ -257,6 +357,19 @@ export default function AIAdvisor({ logs }) {
     const prompt = prompts[actionType];
     if (prompt) sendMessage(prompt);
   }, [sendMessage]);
+
+  /** Handle form submission for chat input. */
+  const handleChatSubmit = useCallback((e) => {
+    e.preventDefault();
+    sendMessage(userMessage);
+  }, [sendMessage, userMessage]);
+
+  /** Handle chat input value changes. */
+  const handleInputChange = useCallback((e) => {
+    setUserMessage(e.target.value);
+  }, []);
+
+  const apiKey = getApiKey();
 
   return (
     <div className="space-y-8 animate-fade-in">
@@ -280,7 +393,7 @@ export default function AIAdvisor({ logs }) {
         >
           {isGeneratingReport ? (
             <>
-              <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" aria-hidden="true"></div>
+              <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" role="presentation" aria-hidden="true"></div>
               <span>Generating Report...</span>
             </>
           ) : (
@@ -294,7 +407,7 @@ export default function AIAdvisor({ logs }) {
 
       {/* Error Message */}
       {errorMsg && (
-        <div role="alert" className="p-4 bg-rose-50 border border-rose-200 text-rose-800 rounded-2xl flex items-start space-x-3 text-sm">
+        <div role="alert" aria-live="assertive" className="p-4 bg-rose-50 border border-rose-200 text-rose-800 rounded-2xl flex items-start space-x-3 text-sm">
           <AlertCircle className="w-5 h-5 shrink-0 text-rose-700 mt-0.5" aria-hidden="true" />
           <div>
             <h4 className="font-semibold text-rose-950">Error Occurred</h4>
@@ -398,7 +511,7 @@ export default function AIAdvisor({ logs }) {
             <button
               onClick={clearChat}
               aria-label="Clear chat conversation history"
-              className="px-3 py-1.5 border border-stone-200 text-stone-600 hover:text-red-700 hover:bg-red-50 hover:border-red-200 rounded-lg text-xs font-semibold flex items-center space-x-1.5 transition"
+              className="px-3 py-1.5 border border-stone-200 text-stone-600 hover:text-red-700 hover:bg-red-50 hover:border-red-200 rounded-lg text-xs font-semibold flex items-center space-x-1.5 transition cursor-pointer"
             >
               <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Clear Chat</span>
@@ -489,10 +602,7 @@ export default function AIAdvisor({ logs }) {
 
         {/* Input Bar */}
         <form 
-          onSubmit={(e) => {
-            e.preventDefault();
-            sendMessage(userMessage);
-          }}
+          onSubmit={handleChatSubmit}
           className="px-6 py-4 border-t border-stone-100 flex items-center space-x-3 bg-white"
           aria-label="Send a message to the AI advisor"
         >
@@ -500,17 +610,17 @@ export default function AIAdvisor({ logs }) {
           <input
             id="chat-input"
             type="text"
-            placeholder={getApiKey() ? "Ask advice on carbon reduction..." : "Setup VITE_GEMINI_API_KEY in .env to use chat"}
+            placeholder={apiKey ? "Ask advice on carbon reduction..." : "Setup VITE_GEMINI_API_KEY in .env to use chat"}
             value={userMessage}
-            onChange={(e) => setUserMessage(e.target.value)}
-            disabled={isSending || !getApiKey()}
+            onChange={handleInputChange}
+            disabled={isSending || !apiKey}
             maxLength={INPUT_LIMITS.MAX_CHAT_MESSAGE_LENGTH}
             aria-label="Chat message input"
             className="flex-1 px-4 py-3 bg-stone-50 border border-stone-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-emerald-800 focus:border-transparent transition text-stone-850 font-medium disabled:opacity-50"
           />
           <button
             type="submit"
-            disabled={!userMessage.trim() || isSending || !getApiKey()}
+            disabled={!userMessage.trim() || isSending || !apiKey}
             aria-label="Send message"
             className="p-3 bg-emerald-900 hover:bg-emerald-950 text-white rounded-xl transition shadow-sm disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center shrink-0 cursor-pointer"
           >

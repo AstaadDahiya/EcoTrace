@@ -1,3 +1,4 @@
+import { useMemo } from 'react';
 import { 
   BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, 
   PieChart, Pie, Cell 
@@ -6,54 +7,113 @@ import { Flame, Award, Activity } from 'lucide-react';
 import { CATEGORY_COLORS, GLOBAL_DAILY_AVERAGE_KG, CATEGORIES } from '../utils/constants';
 
 /**
+ * @typedef {Object} DailyEmission
+ * @property {string} date - ISO date string.
+ * @property {string} label - Formatted display label.
+ * @property {number} CO2 - Total CO₂ for the day (kg).
+ */
+
+/**
+ * @typedef {Object} CategoryData
+ * @property {string} name - Category name.
+ * @property {number} value - Total CO₂ for the category (kg).
+ */
+
+/** Number of past days to display in the bar chart. */
+const CHART_DAYS = 7;
+
+/**
+ * Generate an array of ISO date strings for the past N days (inclusive of today).
+ * @param {number} days - Number of days to look back.
+ * @returns {string[]} Array of date strings in chronological order.
+ */
+function getLast7DayDates(days = CHART_DAYS) {
+  const dates = [];
+  for (let i = days - 1; i >= 0; i--) {
+    const d = new Date();
+    d.setDate(d.getDate() - i);
+    dates.push(d.toISOString().split('T')[0]);
+  }
+  return dates;
+}
+
+/**
+ * Get visual styling properties based on daily average comparison to global target.
+ * @param {number} avg - User's daily average CO₂ (kg).
+ * @returns {{ text: string, bg: string, border: string, textBadge: string }} Style classes and label.
+ */
+function getFootprintColor(avg) {
+  if (avg < 3.5) return { text: 'text-emerald-700', bg: 'bg-emerald-50', border: 'border-emerald-200', textBadge: 'below avg' };
+  if (avg <= 4.5) return { text: 'text-amber-700', bg: 'bg-amber-50', border: 'border-amber-200', textBadge: 'on par' };
+  return { text: 'text-rose-700', bg: 'bg-rose-50', border: 'border-rose-200', textBadge: 'above avg' };
+}
+
+/**
+ * Get a contextual message based on the user's daily average emissions.
+ * @param {number} avg - Daily average CO₂ (kg).
+ * @returns {string} Encouragement or warning message.
+ */
+function getComparisonMessage(avg) {
+  if (avg < 3.5) return '🎉 Amazing job! Your average footprint is below the global target.';
+  if (avg <= 4.5) return '👍 You are close to the global average. A few minor changes can lower it further!';
+  return '⚠️ Your carbon footprint is currently above the global average. Check the AI Advisor for optimization ideas.';
+}
+
+/**
  * MyCarbon component — dashboard displaying carbon statistics,
  * streak/badge gamification, and interactive charts.
+ *
+ * Features:
+ * - 7-day emission bar chart with daily totals
+ * - Category breakdown donut chart
+ * - Streak tracker with gamified badges
+ * - Statistical comparison to global averages
+ * - Responsive grid layout
  *
  * @param {Object} props
  * @param {Array} props.logs - Activity log array.
  * @param {number} props.streak - Current green streak count.
  * @param {string[]} props.badges - Array of earned badge names.
+ * @returns {React.JSX.Element} Rendered MyCarbon component.
  */
 export default function MyCarbon({ logs, streak, badges }) {
-  // Calculate Daily Emissions for the past 7 days (including today)
-  const last7Days = [];
-  for (let i = 6; i >= 0; i--) {
-    const d = new Date();
-    d.setDate(d.getDate() - i);
-    last7Days.push(d.toISOString().split('T')[0]);
-  }
+  // Calculate Daily Emissions for the past 7 days (including today) — memoized
+  const dailyEmissions = useMemo(() => {
+    const last7Days = getLast7DayDates();
+    return last7Days.map(dateStr => {
+      const dayLogs = logs.filter(log => log.date === dateStr);
+      const totalCO2 = dayLogs.reduce((sum, log) => sum + log.co2, 0);
+      const dateObj = new Date(dateStr);
+      const label = dateObj.toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric' });
+      return {
+        date: dateStr,
+        label,
+        CO2: parseFloat(totalCO2.toFixed(2)),
+      };
+    });
+  }, [logs]);
 
-  const dailyEmissions = last7Days.map(dateStr => {
-    const dayLogs = logs.filter(log => log.date === dateStr);
-    const totalCO2 = dayLogs.reduce((sum, log) => sum + log.co2, 0);
-    const dateObj = new Date(dateStr);
-    const label = dateObj.toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric' });
+  // Calculate Category Breakdown — memoized
+  const categoryBreakdown = useMemo(() => {
+    return CATEGORIES.map(cat => {
+      const total = logs.filter(log => log.category === cat).reduce((sum, log) => sum + log.co2, 0);
+      return { name: cat, value: parseFloat(total.toFixed(2)) };
+    }).filter(item => item.value > 0);
+  }, [logs]);
+
+  // Stat Card Calculations — memoized
+  const { thisWeekTotal, thisWeekDailyAvg, monthlyAverage } = useMemo(() => {
+    const total = dailyEmissions.reduce((sum, day) => sum + day.CO2, 0);
+    const avg = total / CHART_DAYS;
     return {
-      date: dateStr,
-      label,
-      CO2: parseFloat(totalCO2.toFixed(2)),
+      thisWeekTotal: total,
+      thisWeekDailyAvg: avg,
+      monthlyAverage: avg * 30,
     };
-  });
-
-  // Calculate Category Breakdown
-  const categoryBreakdown = CATEGORIES.map(cat => {
-    const total = logs.filter(log => log.category === cat).reduce((sum, log) => sum + log.co2, 0);
-    return { name: cat, value: parseFloat(total.toFixed(2)) };
-  }).filter(item => item.value > 0);
-
-  // Stat Card Calculations
-  const thisWeekTotal = dailyEmissions.reduce((sum, day) => sum + day.CO2, 0);
-  const thisWeekDailyAvg = thisWeekTotal / 7;
-  const monthlyAverage = thisWeekDailyAvg * 30;
-
-  /** Get visual styling based on daily average comparison */
-  const getFootprintColor = (avg) => {
-    if (avg < 3.5) return { text: 'text-emerald-700', bg: 'bg-emerald-50', border: 'border-emerald-200', textBadge: 'below avg' };
-    if (avg >= 3.5 && avg <= 4.5) return { text: 'text-amber-700', bg: 'bg-amber-50', border: 'border-amber-200', textBadge: 'on par' };
-    return { text: 'text-rose-700', bg: 'bg-rose-50', border: 'border-rose-200', textBadge: 'above avg' };
-  };
+  }, [dailyEmissions]);
 
   const statusStyles = getFootprintColor(thisWeekDailyAvg);
+  const comparisonMessage = getComparisonMessage(thisWeekDailyAvg);
 
   return (
     <div className="space-y-8 animate-fade-in">
@@ -99,6 +159,8 @@ export default function MyCarbon({ logs, streak, badges }) {
                   className={`inline-flex items-center px-3.5 py-1.5 rounded-full text-xs font-semibold border ${
                     badge === 'First Log' ? 'bg-blue-50 text-blue-700 border-blue-200' :
                     badge === '3-Day Streak' ? 'bg-orange-50 text-orange-700 border-orange-200' :
+                    badge === 'Week Warrior' ? 'bg-purple-50 text-purple-700 border-purple-200' :
+                    badge === 'Eco Champion' ? 'bg-amber-50 text-amber-700 border-amber-200' :
                     'bg-emerald-50 text-emerald-700 border-emerald-200'
                   }`}
                 >
@@ -126,7 +188,7 @@ export default function MyCarbon({ logs, streak, badges }) {
           <div className="text-3xl font-bold text-emerald-950 mt-2" aria-live="polite">
             {monthlyAverage.toFixed(1)} <span className="text-base font-normal text-stone-500">kg CO₂</span>
           </div>
-          <p className="text-xs text-stone-500 mt-2">Extrapolated 30-day footprint based on current week's logs.</p>
+          <p className="text-xs text-stone-500 mt-2">Extrapolated 30-day footprint based on current week&apos;s logs.</p>
         </section>
 
         <section
@@ -148,11 +210,7 @@ export default function MyCarbon({ logs, streak, badges }) {
           <div className={`text-3xl font-bold mt-2 ${statusStyles.text}`} aria-live="polite">
             {thisWeekDailyAvg.toFixed(1)} <span className="text-base font-normal text-stone-500">/ {GLOBAL_DAILY_AVERAGE_KG} kg/day</span>
           </div>
-          <p className="text-xs text-stone-600 mt-2">
-            {thisWeekDailyAvg < 3.5 ? '🎉 Amazing job! Your average footprint is below the global target.' :
-             thisWeekDailyAvg <= 4.5 ? '👍 You are close to the global average. A few minor changes can lower it further!' :
-             '⚠️ Your carbon footprint is currently above the global average. Check the AI Advisor for optimization ideas.'}
-          </p>
+          <p className="text-xs text-stone-600 mt-2">{comparisonMessage}</p>
         </section>
       </div>
 
